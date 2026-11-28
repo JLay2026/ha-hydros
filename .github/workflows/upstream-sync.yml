@@ -1,0 +1,85 @@
+# Upstream sync for the review-gated mirror (fork-only file).
+#
+# Never pushes main. Once a week, if Bitf1ip/ha-hydros:main has commits that
+# this fork's main lacks, it pushes sync/upstream-<sha7> (an exact copy of
+# upstream main), opens a PR into main, and runs the mirror gate against it.
+#
+# Merge sync PRs with a MERGE COMMIT, never squash or rebase, so upstream
+# stays an ancestor of main and the next sync merges cleanly.
+name: Upstream sync (PR only)
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the sync/* branch; never main
+      pull-requests: write # open the PR
+    outputs:
+      branch: ${{ steps.check.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Compare with upstream
+        id: check
+        run: |
+          git fetch --no-tags https://github.com/Bitf1ip/ha-hydros.git main
+          UP=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$UP" HEAD; then
+            echo "main already contains upstream $UP" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "branch=sync/upstream-${UP:0:7}" >> "$GITHUB_OUTPUT"
+          echo "up=$UP" >> "$GITHUB_OUTPUT"
+
+      - name: Push sync branch and open PR
+        if: steps.check.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BR: ${{ steps.check.outputs.branch }}
+          UP: ${{ steps.check.outputs.up }}
+        run: |
+          if [ -n "$(gh pr list --head "$BR" --state open --json number --jq '.[].number')" ]; then
+            echo "PR for $BR is already open" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git push origin "$UP:refs/heads/$BR"
+          {
+            echo "Automated: upstream \`Bitf1ip/ha-hydros\` main is at \`$UP\`."
+            echo
+            echo "### Upstream commits not yet in main"
+            echo '```'
+            git log --no-merges --format='%h %an: %s' "HEAD..$UP"
+            echo '```'
+            echo "### Files changed"
+            echo '```'
+            git diff --stat "$(git merge-base HEAD "$UP")" "$UP"
+            echo '```'
+            echo "The mirror gate result is on the Upstream sync run that opened this PR."
+            echo
+            echo "Review the diff, then merge with a **merge commit** (not squash or rebase)."
+          } > body.md
+          gh pr create --base main --head "$BR" \
+            --title "sync: upstream ${UP:0:7}" --body-file body.md
+
+  gate:
+    needs: sync
+    if: needs.sync.outputs.branch != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mirror-gate.yml
+    with:
+      ref: ${{ needs.sync.outputs.branch }}
