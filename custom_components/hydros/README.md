@@ -2,12 +2,23 @@
 
 <img src="logo.png" alt="Hydros DIY" width="300" />
 
+## Getting your API keys
+
+This integration uses CoralVue's official [HYDROS Public API](https://www.coralvuehydros.com/api/), which needs two keys:
+
+1. **Provider key**: issued by CoralVue. Request one with the form at <https://www.coralvuehydros.com/api/#request-provider-key>. Individuals can request an unlisted provider key for personal use, such as this integration. Approval isn't automatic.
+2. **Device key**: generated in the HYDROS app (Device Properties → Manage API Keys), one per device or collective. When generating it, select your provider key. Choose **read & write** permission if you want to control outputs from Home Assistant; a read-only key can only monitor.
+
+Then add the integration in Home Assistant (**Settings → Devices & services → Add integration → HA-Hydros**) and enter both keys.
+
+Treat both keys like passwords: don't share them or post them in issues or logs.
+
+**Upgrading from a version that used your Hydros username and password?** Home Assistant asks you to re-authenticate. Enter a provider/device key pair for each collective you had configured. Existing entities, and their history, are moved over wherever a matching entity exists in the new API.
+
 ## Summary
 Custom Home Assistant integration for Hydros controllers. It connects to the Hydros cloud API to expose inputs, outputs, dosing history, and device health in Home Assistant.
 
-![Example](dashboard.png)
-
-This integration is strictly designed for monitoring.
+![Example](../../dashboard.png)
 
 ⚠️ DO NOT rely on this integration's automations for life-critical functions (e.g temperature control, pumps) or when equipment/property damage can occur (e.g flood).
 
@@ -19,82 +30,20 @@ Example of good usage for this integration includes: long term metrics, triggeri
 
 ## Capabilities
 
-- **Config flow**: Username/password login and collective or standalone selection.
+- **Config flow**: a provider key and device key per Hydros device or collective; several devices can share one entry.
 - **Sensors**:
-  - Hydros inputs (temp, probe, triple-level, etc.) with units and transforms.
-  - Output measurements (power, voltage, current, frequency, reservoir where present).
+  - Inputs (temperature, probes, flow, triple-level float switches, etc.). Units are a best-effort guess from the input's name, since the API doesn't report them.
+  - Output measurements (power, voltage, current, frequency) and dosing pump reservoir levels.
   - Doser totals (**Dosed Today**) from the Hydros logs API.
-  - Collective health (MQTT online/offline) and current mode.
-  - Collective alerts summary sensor (aggregates per-sensor alerts).
-  - Debug sample sensor (stores latest S3 config + MQTT payload snapshot).
-- **Binary sensors**:
-  - Binary outputs (e.g., relays/outlets).
-  - Rope leak inputs as binary sensors.
-- **Periodic refresh** (see [`docs/RATE_LIMITS.md`](../../docs/RATE_LIMITS.md) for full envelope):
-  - Entity list refresh every 30 minutes (per platform) to remove stale entities.
-  - Doser logs pulled every 5 minutes per doser.
-  - MQTT subscription watchdog: 5 s base, exponential backoff to 60 s on persistent failure (Issue #5).
-- **Backoff envelope** (v0.4.0+):
-  - HTTP polls back off exponentially on failure: 1× → 5× normal interval, reset on success.
-  - HTTP 429 with `Retry-After`: honored verbatim. Without it: 10× normal interval.
-  - Worst-case estimate per collective with 4 dosers: ~52 HTTP req/hr healthy, ~10 req/hr during a sustained outage.
-
-## Cloud-outage resilience (v0.4.0+)
-
-When the Hydros cloud or your WAN is unreachable, per-thing entities don't flip to `unavailable` immediately. Instead:
-
-- **Fresh** (≤ 30 s since last MQTT message): normal behavior.
-- **Stale** (30 s — `Cloud stale retention seconds`, default 600 s / 10 min): entity keeps its last value; a new attribute `stale: true` appears so dashboards can flag the data without losing it.
-- **Unavailable** (past the retention window): entity goes `unavailable` as before.
-
-A new global binary sensor `binary_sensor.hydros_cloud_stale` aggregates the condition across all your collectives:
-
-| Aggregator state | Meaning |
-|---|---|
-| `off` | All entities fresh |
-| `on` | At least one entity is serving cached data |
-| `unavailable` | At least one entity is past the retention window |
-
-Tune the retention window via integration → Configure → `Cloud stale retention seconds` (clamped 30 – 3600).
-
-The mode-change `select` entity ignores the stale window: it stays `available=True` only while data is fresh, because writing a mode against a disconnected device would silently fail.
-
-Example alert that respects the new model (only fires when data is *actually* unavailable, not just briefly stale):
-
-```yaml
-alert:
-  hydros_cloud_down:
-    name: Hydros cloud unreachable
-    entity_id: binary_sensor.hydros_cloud_stale
-    state: "unavailable"
-    repeat: 30
-```
-
-See [`docs/RATE_LIMITS.md`](../../docs/RATE_LIMITS.md) for the full envelope and the manual `tc qdisc` reproduction recipe.
+  - Controller health per node (bus voltage/current, temperature, boot time, Wi-Fi/SD card status, self-tests).
+  - Alerts summary, firmware version, and collective status.
+- **Binary sensors**: on/off inputs (e.g. leak detectors) and a **Running** sensor per output.
+- **Controls** (need a read & write device key): output overrides (On/Off/Auto), variable output levels, operating mode, and output commands such as a doser's manual dose.
+- **Refresh**: device state every 7 seconds; dosing totals every 5 minutes.
 
 ## Notes
-- Credentials are stored in Home Assistant config entries.
-- Debug samples are stored in memory (not persisted) and **sanitized by default** (Issue #6 / v0.4.0). Emails, JWT tokens, presigned S3 URLs, MQTT credentials embedded in URIs, and fields whose name suggests sensitive content (`password`, `token`, `secret`, `credential`, `signature`, `serial*`, `*accountId`, `*userId`, `*email`, `apikey`, `cookie`, `session*`, `x-amz-*`, `aws_*`, `*licenseKey`, `*productKey`) are replaced with `[REDACTED]` placeholders. Device-level identifiers (`thingId`, `thingName`, `thingType`) are kept intact so the debug output remains useful. The state attributes include a `sanitized: true` field so consumers know what they're looking at.
-
-### Unsanitized debug output (opt-in)
-
-An options-flow toggle, **Unsanitized debug output**, disables sanitization entirely. Default: **off**.
-
-⚠️ **Do not enable this on a recorder-equipped HA instance** — once enabled, every debug sample is written verbatim into the recorder database (and exported wherever your recorder is configured to ship data: InfluxDB, MariaDB, Prometheus, etc.). Credentials and presigned URLs in the captured payload will be persisted to long-term storage.
-
-Enable only when:
-- You're actively troubleshooting a sanitizer false-positive that's hiding the data you need
-- Your recorder is excluding `sensor.*debug*` entities (recommended snippet below regardless)
-- You'll turn the toggle back off immediately after capturing the sample
-
-Recommended `configuration.yaml` exclusion (apply regardless of the toggle):
-
-```yaml
-recorder:
-  exclude:
-    entity_globs:
-      - sensor.*_debug_sample
-```
+- API keys are stored in Home Assistant's config entry storage (`.storage/core.config_entries`), unencrypted like every integration's credentials, so protect your Home Assistant backups. They aren't shown in the UI, logs, or entity attributes.
+- The state-polling session is cached in `.storage/hydros.session.<device id>` so restarts don't exhaust the API's limit of 5 new sessions per hour. It's deleted when you remove the integration.
 
 ## ⚠️ Safety Warning & Disclaimer 
 
