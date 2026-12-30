@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.4.4 - 2026-12-29
+
+### Fixed
+- Guess ppm rather than pH for phosphate test inputs abbreviated as "Phos".
+
+## 0.4.3 - 2026-12-27
+
+### Added
+- Discover analog readings available only in daily logs, including manually entered tests, and expose their latest daily-log points and timestamps. Output names are excluded.
+- Include log-series discovery at multiple resolutions in debug samples.
+- Add best-effort unit hints for common water tests and `SAL` salinity inputs.
+
+### Fixed
+- Read iV sampled inputs from the state document's `value` field and expose its test time when available.
+
+These features were inspired by [SlowANDStupid's fork](https://github.com/SlowANDStupid/ha-hydros). Thank you to SlowANDStupid for investigating and sharing the implementation.
+
+## 0.4.2 - 2026-12-18
+
+### Added
+- Add a **Capture debug sample** button for each device, collecting raw input and output values, log-series metadata, and recent analog readings for download through Home Assistant diagnostics.
+- Redact common credential and identifier fields from captured samples; review diagnostics for other private information before sharing.
+
+### Fixed
+- The Alerts sensor no longer fails to update when the combined alert text is longer than Home Assistant's 255-character state limit. The state is shortened with an ellipsis; the full list stays in the `alerts` attribute.
+
 ## 0.4.1 - 2026-10-31
 
 ### Added
